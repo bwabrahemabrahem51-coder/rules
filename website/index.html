@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' https://generativelanguage.googleapis.com; base-uri 'none'; form-action 'self'; object-src 'none'">
+<meta name="referrer" content="no-referrer">
+<title>القوانين العراقية — المساعد القانوني</title>
+<meta name="description" content="نصوص القوانين العراقية الستة والمدونة الجعفرية مع بحث شامل ومساعد يجيب من النصوص المضمّنة فقط.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%23102A40'/%3E%3Cg fill='none' stroke='%23fff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 4v15M8.5 19h7M12 6H5.5m6.5 0h6.5M5.5 6L3.6 10.4a3 3 0 0 0 3.8 0L5.5 6zm13 0l-1.9 4.4a3 3 0 0 0 3.8 0L18.5 6z'/%3E%3C/g%3E%3C/svg%3E">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="app" aria-live="polite">
+  <!-- هيكل يُرسم فوراً قبل وصول بيانات القوانين (data.js يُحمَّل بعده بلا حجب) -->
+  <header>
+    <div class="row">
+      <div class="titles">
+        <h1>القوانين العراقية</h1>
+        <div class="sub">نصوص القوانين الستة مع بحث ومساعد يجيب من النصوص فقط</div>
+      </div>
+    </div>
+    <div class="rule"></div>
+  </header>
+  <main><div class="loading-shell" id="loading-note">جارٍ تحميل نصوص القوانين…</div></main>
+</div>
+<nav id="tabbar" aria-label="التنقل الرئيسي"></nav>
+<script src="app.js" defer></script>
+</body>
+</html>
