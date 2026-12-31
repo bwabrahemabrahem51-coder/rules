@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Qawanin" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">#F4F6F6</item>
+        <!-- Edge-to-edge: أشرطة نظام شفافة والمحتوى يمتد تحتها؛
+             التفعيل الفعلي بـ enableEdgeToEdge في MainActivity -->
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <!-- أيقونات حالة فاتحة فوق الترويسة الزرقاء -->
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>
