@@ -121,7 +121,7 @@ object GeminiClient {
         val key = raw.trim()
         if (key.isEmpty()) return null
         if (key.any { it.isWhitespace() }) return "المفتاح بيه مسافات — الصقه كما هو دون مسافات."
-        if (!key.all { it.isLetterOrDigit() || it == '-' || it == '_' }) {
+        if (!key.all { it.isLetterOrDigit() || it == '-' || it == '_' || it == '.' }) {
             return "المفتاح بيه رموز غير متوقعة — تأكد أنك نسخته كاملاً فقط."
         }
         if (key.length < 30)
