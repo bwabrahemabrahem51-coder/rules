@@ -1,0 +1,100 @@
+name: Build signed Iraqi Laws
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: iraqi-laws-build
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Android signed release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Decode binary files
+        shell: bash
+        run: |
+          set -euo pipefail
+          find app -name '*.b64' -print0 | while IFS= read -r -d '' f; do
+            base64 -d "$f" > "${f%.b64}"
+          done
+          chmod +x app/gradlew
+          test -f app/gradle/wrapper/gradle-wrapper.jar
+          ls app/src/main/res/font/*.ttf
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android 36 platform
+        shell: bash
+        run: |
+          set -euo pipefail
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Check signing secrets and decode keystore
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for name in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [ -z "${!name:-}" ]; then
+              echo "::error::Missing signing secret: $name"
+              exit 1
+            fi
+          done
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/iraqi-laws-release.p12"
+          echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/iraqi-laws-release.p12" >> "$GITHUB_ENV"
+
+      - name: Test, lint and build signed release
+        shell: bash
+        working-directory: app
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: ./gradlew verifyLaws testDebugUnitTest lintDebug assembleRelease bundleRelease --stacktrace
+
+      - name: Verify signature and prepare release files
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK=$(ls app/build/outputs/apk/release/*.apk | head -n 1)
+          AAB=$(ls app/build/outputs/bundle/release/*.aab | head -n 1)
+          cp "$APK" Iraqi-Laws-1.0.3.apk
+          cp "$AAB" Iraqi-Laws-1.0.3.aab
+          APKSIGNER=$(find "$ANDROID_SDK_ROOT/build-tools" -name apksigner -type f | sort -V | tail -n 1)
+          "$APKSIGNER" verify --verbose --print-certs Iraqi-Laws-1.0.3.apk
+          sha256sum Iraqi-Laws-1.0.3.apk Iraqi-Laws-1.0.3.aab | tee Iraqi-Laws-1.0.3.sha256.txt
+          ls -lh Iraqi-Laws-1.0.3.apk Iraqi-Laws-1.0.3.aab
+
+      - name: Publish GitHub release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="v1.0.3-build.${{ github.run_number }}"
+          gh release create "$TAG"             Iraqi-Laws-1.0.3.apk             Iraqi-Laws-1.0.3.aab             Iraqi-Laws-1.0.3.sha256.txt             --title "القوانين العراقية 1.0.3 (بناء ${{ github.run_number }})"             --notes "نسخة Release موقّعة بمفتاح خاص بتطبيق القوانين العراقية. ملف APK للتثبيت المباشر، وملف AAB للنشر، وبصمات SHA-256 مرفقة."
