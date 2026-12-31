@@ -19,3 +19,21 @@ class GeminiClientTest {
         assertNotNull(GeminiClient.formatError("AQ." + "a".repeat(40) + "!"))
     }
 }
+
+class GeminiErrorTest {
+
+    @org.junit.Test
+    fun friendlyErrorNamesTheRealCause() {
+        org.junit.Assert.assertTrue(
+            GeminiClient.friendlyError(403, "Your API key was reported as leaked")
+                .contains("انكشف")
+        )
+        org.junit.Assert.assertTrue(
+            GeminiClient.friendlyError(403, "The Gemini API free tier is not available for this project")
+                .contains("المجاني")
+        )
+        org.junit.Assert.assertTrue(
+            GeminiClient.friendlyError(400, "API_KEY_INVALID").contains("غير مقبول")
+        )
+    }
+}

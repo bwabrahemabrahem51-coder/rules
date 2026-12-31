@@ -72,6 +72,7 @@ object AssistantEngine {
     /** سؤال متابعة صريح عن مادة المناقشة نفسها («اشرح هذه المادة») لا موضوع جديد. */
     fun isContextFollowUp(query: String): Boolean {
         val n = ArabicText.normalize(query)
+        if (asksSimilarCases(query)) return false
         val patterns =
             listOf(
                 "هذه الماده",
@@ -80,11 +81,34 @@ object AssistantEngine {
                 "ناقشها",
                 "اشرحها",
                 "شرحها",
-                "ناقش الماده",
-                "اشرح الماده",
-                "شرح الماده",
-                "ماذا تعني الماده",
-                "شنو تعني الماده",
+                "اشرح",
+                "شرح",
+                "بسطها",
+                "بسط",
+                "لخصها",
+                "لخص",
+                "مثال",
+                "شنو يعني",
+                "ماذا يعني",
+                "شنو تعني",
+                "ماذا تعني",
+                "سوي",
+                "رتبها",
+                "رتب",
+                "قارنها",
+                "قارن",
+                "طبقها",
+                "خطوات",
+                "اختبرني",
+                "ترجمها",
+                "اكتبها",
+                "صيغها",
+                "شنو الشروط",
+                "شنو الاستثناء",
+                "شنو العقوبه",
+                "وبعدين",
+                "اكثر",
+                "تفصيل",
             )
         return patterns.any { n.contains(it) }
     }
@@ -148,15 +172,8 @@ object AssistantEngine {
                 "قبل أي إجراء رسمي، اعرض الوقائع والنص على محامٍ مختص؛ هذا الإرشاد لا يغني عن استشارة قانونية.",
             )
 
-    /** تعليمات صارمة لنموذج الشرح: لا يتجاوز المواد المسترجعة أبداً. */
-    fun strictSystemPrompt(): String =
-        "أنت مساعد قانوني عراقي. أجب بالعربية حصراً. " +
-            "يُمنع منعاً باتاً تجاوز نصوص المواد المرفقة: لا تستشهد بأي مادة أو قانون أو حكم غير مرفق، " +
-            "ولا تخترع أرقام مواد أو عقوبات أو قرارات قضائية. " +
-            "إن لم تكفِ المواد المرفقة للإجابة فقل صراحة: ما لقيت نص واضح في القوانين المضمّنة. " +
-            "اشرح ببساطة واذكر رقم المادة وقانونها عند كل نقطة. " +
-            "إن كانت حالة مادة مرفقة «ملغاة» أو غير سارية فبيّن ذلك صراحة في أول الشرح ولا تقدّمها كأنها سارية. " +
-            "لا تطلب بيانات شخصية ولا تكرر أي اسم أو معلومة سرية قد ترد في السؤال."
+    /** قواعد المساعد الكاملة في AssistantRules: فهم أي صياغة، وجواب بلا رفض، ومصدره النصوص المرفقة. */
+    fun strictSystemPrompt(): String = AssistantRules.TEXT
 
     fun explanationPrompt(question: String, hits: List<SearchHit>): String {
         val sb = StringBuilder()
@@ -182,8 +199,77 @@ object AssistantEngine {
                         .append("\n")
                 }
             }
-        sb.append("\nاشرح الجواب اعتماداً على هذه المواد فقط، بفقرات قصيرة واضحة.")
+        sb.append("\nنفّذ طلب المستخدم بالضبط اعتماداً على هذه المواد، بالشكل الذي طلبه: شرح أو تبسيط أو مثال أو مقارنة أو خطوات أو تلخيص.")
         return sb.toString()
+    }
+
+    /** سؤال عام أو غير واضح: تُرفق أقرب المواد من كل القوانين ويُطلب جواب بلا رفض. */
+    fun generalPrompt(question: String, hits: List<SearchHit>, context: SearchHit?): String {
+        val sb = StringBuilder()
+        sb.append("سؤال المستخدم: ").append(question).append("\n\n")
+        if (context != null) {
+            sb.append("مادة النقاش الحالية: المادة ")
+                .append(context.flat.article.number)
+                .append(" من ")
+                .append(context.law.title)
+                .append(" — حالة المادة: ")
+                .append(context.flat.article.status.ifBlank { "غير مذكورة" })
+                .append(":\n«")
+                .append(context.flat.article.text)
+                .append("»\n\n")
+        }
+        val usable = hits.filter { !it.flat.article.needsReview && !it.law.isIncomplete }.take(6)
+        if (usable.isEmpty()) {
+            sb.append("لا توجد مواد مرفقة كافية من القوانين المضمّنة لهذا السؤال.\n")
+        } else {
+            sb.append("أقرب المواد المسترجعة من كل القوانين المضمّنة:\n")
+            usable.forEach { hit ->
+                sb.append("\n— المادة ")
+                    .append(hit.flat.article.number)
+                    .append(" من ")
+                    .append(hit.law.title)
+                    .append(" — حالة المادة: ")
+                    .append(hit.flat.article.status.ifBlank { "غير مذكورة" })
+                    .append(":\n«")
+                    .append(hit.flat.article.text)
+                    .append("»\n")
+                if (hit.flat.article.footnotes.isNotBlank()) {
+                    sb.append("ملاحظات/تعديلات على المادة: ")
+                        .append(hit.flat.article.footnotes)
+                        .append("\n")
+                }
+            }
+        }
+        sb.append(
+            "\nافهم قصد المستخدم بأي صياغة كتبها ونفّذ طلبه. إن كفت المواد فجاوب منها واذكر القانون ورقم المادة، " +
+                "وإن لم تكفِ فقل ذلك بصراحة وأعطِ إرشاداً عاماً موسوماً بأنه عام واطلب المعلومة الناقصة الوحيدة. لا ترفض ولا تقل خطأ."
+        )
+        return sb.toString()
+    }
+
+    /** شرح محلي من نص المادة نفسه يُعرض إذا تعذّر الشرح الذكي، حتى لا يقف المستخدم عند رسالة خطأ. */
+    fun localExplanation(question: String, hits: List<SearchHit>): String {
+        val hit = hits.firstOrNull() ?: return NOT_FOUND_MESSAGE
+        val article = hit.flat.article
+        val sentences =
+            article.text
+                .split(Regex("[.。؛\n]+"))
+                .map { it.trim() }
+                .filter { it.length > 12 }
+                .take(5)
+        val sb = StringBuilder()
+        sb.append("شرح محلي من نص المادة ").append(article.number)
+            .append(" من ").append(hit.law.title)
+        if (article.status.isNotBlank()) sb.append(" (حالة المادة: ").append(article.status).append(")")
+        sb.append(":\n")
+        if (sentences.isEmpty()) {
+            sb.append(article.text.trim())
+        } else {
+            sentences.forEach { sb.append("• ").append(it).append("\n") }
+        }
+        sb.append("\nباختصار: اقرأ الشروط والاستثناءات كما هي مكتوبة في النص أعلاه، وطابِق وقائعك معها واحداً واحداً. ")
+        sb.append("النص المقتبس هو المعتمد، وهذا الشرح المحلي لا يضيف حكماً من خارج المادة.")
+        return sb.toString().trim()
     }
 
     /**

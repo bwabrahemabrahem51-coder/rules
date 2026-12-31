@@ -482,14 +482,21 @@ function answerCard(e, query, others) {
 const RULINGS_MSG = "بصدق: ما عندي بيانات أحكام قضائية أو قرارات تمييزية مضمّنة في هذا الموقع، فما أقدر أعرض أحكاماً مشابهة ولا أخمّن قرار قاضٍ. اللي أقدر عليه هو عرض نصوص المواد القريبة من موضوعك من القوانين الستة والمدونة الجعفرية، وتكدر تبحث عن الأحكام في مصادرها الرسمية.";
 const NOT_FOUND_MSG = "ما لقيت نص واضح في القوانين المضمّنة يجاوب عن سؤالك، وما راح أخمّن من عندي. جرّب تصيغ السؤال بكلمات من صلب الموضوع (مثل: السرقة، الحضانة، الإيجار)، أو ابحث برقم مادة محددة.";
 
-const GEMINI_MODEL = "gemini-2.5-flash"; // موحّد مع نسخة التطبيق
-const SYSTEM_PROMPT = "أنت مساعد قانوني عراقي. أجب بالعربية حصراً. " +
-  "يُمنع منعاً باتاً تجاوز نصوص المواد المرفقة: لا تستشهد بأي مادة أو قانون أو حكم غير مرفق، " +
-  "ولا تخترع أرقام مواد أو عقوبات أو قرارات قضائية. " +
-  "إن لم تكفِ المواد المرفقة للإجابة فقل صراحة: ما لقيت نص واضح في القوانين المضمّنة. " +
-  "اشرح ببساطة واذكر رقم المادة وقانونها عند كل نقطة. " +
-  "إن كانت حالة مادة مرفقة «ملغاة» أو غير سارية فبيّن ذلك صراحة في أول الشرح ولا تقدّمها كأنها سارية. " +
-  "لا تطلب بيانات شخصية ولا تكرر أي اسم أو معلومة سرية قد ترد في السؤال.";
+const GEMINI_MODELS = ["gemini-3.8-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite"];
+const SYSTEM_PROMPT = "أنت المساعد القانوني داخل تطبيق القوانين العراقية. افهم الفصحى والعراقي والأخطاء الإملائية والصياغات المختصرة مثل: اشرح لي هاي المادة، بسّطها، سوي هيج، أعطني مثال، قارن، لخّص، طبّقها على حالتي. " +
+  "نطاقك كل القوانين المضمّنة لا الدستور وحده. نفّذ طلب المستخدم بالضبط: شرح أو تبسيط أو مثال أو مقارنة أو خطوات أو شروط أو استثناءات أو عقوبة أو تلخيص. " +
+  "المواد المرفقة مصدرك المعتمد: اذكر القانون ورقم المادة، ولا تخترع مادة أو عقوبة أو حكماً قضائياً، وبيّن صراحة إذا المادة ملغاة أو تحتاج مطابقة. " +
+  "إذا لم تكفِ المواد فلا ترفض ولا تقل خطأ: قل إن النص الواضح غير موجود في المرفق، وأعطِ إرشاداً عاماً موسوماً بأنه عام، واطلب المعلومة الناقصة الوحيدة. " +
+  "لا تطلب بيانات سرية ولا تكررها، والشرح لا يغني عن محامٍ مختص في القضايا الحقيقية.";
+function geminiError(status, body) {
+  const lower = (body || "").toLowerCase();
+  if (lower.includes("leaked")) return "هذا المفتاح انحظر لأنه انكشف. احذفه من Google AI Studio وسوّي مفتاحاً جديداً ولا ترسله لأي أحد.";
+  if (lower.includes("free_tier") || lower.includes("free tier is not available")) return "الاستخدام المجاني غير مفعّل لمشروع هذا المفتاح. فعّل التحقق أو الفوترة في Google AI Studio أو سوّي مفتاحاً بمشروع ثانٍ.";
+  if (lower.includes("api_key_invalid") || lower.includes("access_token_type_unsupported") || status === 400) return "المفتاح غير مقبول. انسخه كاملاً، وإذا سوّيته هسه انتظر دقيقة وحاول مرة ثانية.";
+  if (status === 403) return "Google رفضت مشروع هذا المفتاح (403). راجع حالة المشروع في Google AI Studio أو سوّي مفتاحاً بمشروع ثانٍ.";
+  if (status === 429) return "تجاوزت حد الاستخدام المؤقت. انتظر قليلاً وحاول مرة ثانية.";
+  return "خدمة الشرح ردّت بخطأ (" + status + "). حاول مرة ثانية بعد قليل.";
+}
 /* فحص لاحق: أي «المادة N» في الشرح يجب أن تكون ضمن المرسلة؛ غيرها يُرفض الشرح كله */
 function verifyExplanation(text, entries) {
   const allowed = new Set(entries.map(e => e.a.number));
@@ -502,29 +509,37 @@ async function geminiExplain(key, question, entries) {
     `المادة ${e.a.number} من ${lawFullName(e.law)} (ضمن: ${e.sec.title}) — حالة المادة: ${e.a.status || "غير مذكورة"}:\n${e.a.text}` +
     (e.a.footnotes.length ? `\nملاحظات/تعديلات على المادة: ${e.a.footnotes.join("\n")}` : "")
   ).join("\n\n");
-  const prompt = `سؤال المستخدم: ${question}\n\nالمواد المسترجعة من القوانين المضمّنة (هي مصدرك الوحيد):\n${context}\n\nاشرح الجواب اعتماداً على هذه المواد فقط، بفقرات قصيرة واضحة.`;
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 45000);
-  let r;
-  try {
-    r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "x-goog-api-key": key },
-      signal: ctrl.signal,
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
-        contents: [{ role: "user", parts: [{ text: prompt }] }],
-        generationConfig: { temperature: 0.2, maxOutputTokens: 1024 },
-      }),
-    });
-  } finally { clearTimeout(timer); }
-  if (!r.ok) throw new Error("gemini " + r.status);
-  const j = await r.json();
-  const t = j.candidates?.[0]?.content?.parts?.map(p => p.text || "").join("").trim();
-  if (!t) throw new Error("empty");
-  const verified = verifyExplanation(t, entries);
-  if (!verified) throw new Error("foreign-article");
-  return verified;
+  const prompt = `سؤال المستخدم: ${question}\n\nالمواد المسترجعة من القوانين المضمّنة (هي مصدرك الوحيد):\n${context}\n\nنفّذ طلب المستخدم بالضبط اعتماداً على هذه المواد، بالشكل الذي طلبه.`;
+  let lastError = null;
+  for (const model of GEMINI_MODELS) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 60000);
+    let r;
+    try {
+      r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-goog-api-key": key },
+        signal: ctrl.signal,
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
+          contents: [{ role: "user", parts: [{ text: prompt }] }],
+          generationConfig: { temperature: 0.2, maxOutputTokens: 2048 },
+        }),
+      });
+    } finally { clearTimeout(timer); }
+    if (!r.ok) {
+      lastError = new Error(geminiError(r.status, await r.text().catch(() => "")));
+      if (![404, 429, 500, 503].includes(r.status)) throw lastError;
+      continue;
+    }
+    const j = await r.json();
+    const text = j.candidates?.[0]?.content?.parts?.map(p => p.text || "").join("").trim();
+    if (!text) throw new Error("وصل رد فارغ من خدمة الشرح. حاول مرة ثانية.");
+    const verified = verifyExplanation(text, entries);
+    if (!verified) throw new Error("foreign-article");
+    return verified;
+  }
+  throw lastError || new Error("خدمة الشرح ما ردّت. حاول مرة ثانية بعد قليل.");
 }
 function asksSimilarCases(q) {
   const n = normalize(q);
@@ -536,8 +551,9 @@ function asksSimilarCases(q) {
 }
 function isContextFollowUp(q) {
   const n = normalize(q);
-  return ["هذه الماده", "هاي الماده", "الماده نفسها", "ناقشها", "اشرحها", "شرحها",
-    "ناقش الماده", "اشرح الماده", "شرح الماده", "ماذا تعني الماده", "شنو تعني الماده"]
+  if (asksSimilarCases(q)) return false;
+  return ["هذه الماده", "هاي الماده", "الماده نفسها", "ناقشها", "اشرحها", "شرحها", "اشرح", "بسط", "لخص",
+    "مثال", "شنو يعني", "ماذا يعني", "سوي", "رتب", "قارن", "خطوات", "اختبرني", "شنو الشروط", "شنو العقوبه"]
     .some(p => n.includes(p));
 }
 

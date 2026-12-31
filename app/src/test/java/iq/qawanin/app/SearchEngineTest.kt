@@ -210,6 +210,11 @@ class SearchEngineTest {
         assertTrue(AssistantEngine.isContextFollowUp("اشرح هذه المادة"))
         assertTrue(!AssistantEngine.isContextFollowUp("شنو عقوبة القتل؟"))
         assertTrue(!AssistantEngine.isContextFollowUp("أعطني أحكاماً مشابهة"))
+        assertTrue(AssistantEngine.isContextFollowUp("اشرح لي هاي المادة"))
+        assertTrue(AssistantEngine.isContextFollowUp("بسّطها وأعطني مثال"))
+        assertTrue(AssistantEngine.isContextFollowUp("سوي هيج ورتّبها خطوات"))
+        assertTrue(AssistantEngine.strictSystemPrompt().contains("كل القوانين المضمّنة"))
+        assertTrue(AssistantEngine.strictSystemPrompt().contains("لا ترفض"))
     }
 
     @Test

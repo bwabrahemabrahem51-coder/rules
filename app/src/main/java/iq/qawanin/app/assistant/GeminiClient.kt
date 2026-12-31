@@ -8,15 +8,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
- * شرح المواد المسترجعة فقط عبر Gemini بمفتاح العميل نفسه. المفتاح يُرسل في ترويسة x-goog-api-key
- * إلى Google مباشرة، ولا يُحفظ إلا مشفراً محلياً.
+ * شرح المواد عبر Gemini بمفتاح المستخدم نفسه. المفتاح يُرسل في ترويسة x-goog-api-key إلى Google
+ * مباشرة، ولا يُحفظ إلا مشفراً محلياً. عند تعذّر نموذج يُجرَّب النموذج التالي، وسبب رفض Google
+ * الحقيقي يُعرض بالعربية بدل رقم خطأ مجرد.
  */
 object GeminiClient {
 
-    // موحّد مع نسخة الموقع
-    private const val MODEL = "gemini-2.5-flash"
-    private const val ENDPOINT =
-        "https://generativelanguage.googleapis.com/v1beta/models/$MODEL:generateContent"
+    private val MODELS = listOf("gemini-3.8-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite")
 
     sealed interface Result {
         data class Success(val text: String) : Result
@@ -24,95 +22,93 @@ object GeminiClient {
         data class Failure(val message: String) : Result
     }
 
-    suspend fun explain(apiKey: String, systemPrompt: String, userPrompt: String): Result =
-        withContext(Dispatchers.IO) {
-            var connection: HttpURLConnection? = null
-            try {
-                val body = buildString {
-                    append("{\"systemInstruction\":{\"parts\":[{\"text\":\"")
-                    append(jsonEscape(systemPrompt))
-                    append("\"}]},\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"")
-                    append(jsonEscape(userPrompt))
-                    append(
-                        "\"}]}],\"generationConfig\":{\"temperature\":0.2,\"maxOutputTokens\":1024}}"
+    private data class Raw(val code: Int, val body: String)
+
+    private fun post(model: String, apiKey: String, body: String): Raw {
+        var connection: HttpURLConnection? = null
+        try {
+            connection =
+                (URL(
+                        "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent"
                     )
-                }
-                connection =
-                    (URL(ENDPOINT).openConnection() as HttpURLConnection).apply {
+                        .openConnection() as HttpURLConnection)
+                    .apply {
                         requestMethod = "POST"
                         connectTimeout = 20_000
-                        readTimeout = 45_000
+                        readTimeout = 60_000
                         doOutput = true
                         instanceFollowRedirects = false
                         setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                        setRequestProperty("x-goog-api-key", apiKey)
+                        setRequestProperty("x-goog-api-key", apiKey.trim())
                     }
-                connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-                val code = connection.responseCode
-                val stream =
-                    if (code in 200..299) connection.inputStream else connection.errorStream
-                // حد أعلى لحجم الرد حتى لا يُستهلك ذاكرة بلا سقف
-                val response =
-                    stream
-                        ?.use { input ->
-                            val buf = ByteArray(8192)
-                            val out = java.io.ByteArrayOutputStream()
-                            while (true) {
-                                val read = input.read(buf)
-                                if (read < 0) break
-                                out.write(buf, 0, read)
-                                if (out.size() > 512 * 1024) break
-                            }
-                            out.toString(Charsets.UTF_8.name())
+            connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+            val code = connection.responseCode
+            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+            val response =
+                stream
+                    ?.use { input ->
+                        val buf = ByteArray(8192)
+                        val out = java.io.ByteArrayOutputStream()
+                        while (true) {
+                            val read = input.read(buf)
+                            if (read < 0) break
+                            out.write(buf, 0, read)
+                            if (out.size() > 512 * 1024) break
                         }
-                        .orEmpty()
-                if (code !in 200..299) {
-                    return@withContext Result.Failure(friendlyError(code))
+                        out.toString(Charsets.UTF_8.name())
+                    }
+                    .orEmpty()
+            return Raw(code, response)
+        } finally {
+            connection?.disconnect()
+        }
+    }
+
+    private fun generate(apiKey: String, systemPrompt: String, userPrompt: String, maxTokens: Int): Result {
+        val body = buildString {
+            append("{\"systemInstruction\":{\"parts\":[{\"text\":\"")
+            append(jsonEscape(systemPrompt))
+            append("\"}]},\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"")
+            append(jsonEscape(userPrompt))
+            append("\"}]}],\"generationConfig\":{\"temperature\":0.2,\"maxOutputTokens\":")
+            append(maxTokens)
+            append("}}")
+        }
+        var lastFailure: Result.Failure? = null
+        for (model in MODELS) {
+            val raw =
+                try {
+                    post(model, apiKey, body)
+                } catch (e: Exception) {
+                    return Result.Failure(
+                        "ما قدرت أوصل لخدمة الشرح. تأكد من الإنترنت وحاول مرة ثانية؛ نصوص القوانين والبحث يشتغلان بدون إنترنت."
+                    )
                 }
-                val text = extractText(response)
-                if (text.isNullOrBlank())
+            if (raw.code in 200..299) {
+                val text = extractText(raw.body)
+                return if (text.isNullOrBlank())
                     Result.Failure("وصل رد فارغ من خدمة الشرح. حاول مرة ثانية.")
                 else Result.Success(text.trim())
-            } catch (e: Exception) {
-                Result.Failure(
-                    "ما قدرت أوصل لخدمة الشرح. تأكد من الإنترنت وحاول مرة ثانية؛ نصوص القوانين والبحث يشتغلان بدون إنترنت."
-                )
-            } finally {
-                connection?.disconnect()
             }
+            lastFailure = Result.Failure(friendlyError(raw.code, raw.body))
+            // نموذج غير متاح أو مزدحم أو حد مؤقت: جرّب النموذج التالي، وغيرها سببها المفتاح أو المشروع
+            if (raw.code !in listOf(404, 429, 500, 503)) break
         }
+        return lastFailure ?: Result.Failure("خدمة الشرح ما ردّت. حاول مرة ثانية بعد قليل.")
+    }
+
+    suspend fun explain(apiKey: String, systemPrompt: String, userPrompt: String): Result =
+        withContext(Dispatchers.IO) { generate(apiKey, systemPrompt, userPrompt, 2048) }
 
     /**
-     * اختبار اتصال خفيف عند حفظ المفتاح: طلب GET لبيانات النموذج فقط (بلا توليد وبلا إرسال أي
-     * سؤال). النجاح يعني المفتاح مقبول لدى Google.
+     * اختبار حقيقي عند حفظ المفتاح: طلب توليد صغير، لأن فحص بيانات النموذج وحده قد ينجح بينما
+     * التوليد مرفوض بسبب حالة المشروع.
      */
     suspend fun testKey(apiKey: String): Result =
         withContext(Dispatchers.IO) {
-            var connection: HttpURLConnection? = null
-            try {
-                connection =
-                    (URL("https://generativelanguage.googleapis.com/v1beta/models/$MODEL")
-                            .openConnection() as HttpURLConnection)
-                        .apply {
-                            requestMethod = "GET"
-                            connectTimeout = 15_000
-                            readTimeout = 20_000
-                            instanceFollowRedirects = false
-                            setRequestProperty("x-goog-api-key", apiKey.trim())
-                        }
-                val code = connection.responseCode
-                // استهلاك الرد وإغلاقه دون الاحتفاظ به
-                runCatching {
-                    (if (code in 200..299) connection.inputStream else connection.errorStream)
-                        ?.use { it.readBytes() }
-                }
-                if (code in 200..299) Result.Success("ok") else Result.Failure(friendlyError(code))
-            } catch (e: Exception) {
-                Result.Failure(
-                    "ما قدرت أوصل إلى Google لاختبار المفتاح. تأكد من الإنترنت وحاول مرة ثانية."
-                )
-            } finally {
-                connection?.disconnect()
+            when (val result = generate(apiKey, "أجب بكلمة واحدة.", "قل: جاهز", 16)) {
+                is Result.Success -> Result.Success("ok")
+                is Result.Failure -> result
             }
         }
 
@@ -129,14 +125,28 @@ object GeminiClient {
         return null
     }
 
-    private fun friendlyError(code: Int): String =
-        when (code) {
-            400 -> "المفتاح أو الطلب غير مقبول. تأكد أنك نسخت مفتاح Gemini كاملاً كما هو."
-            401,
-            403 -> "المفتاح مرفوض. تأكد من صحته وأنه مفعّل لخدمة Gemini."
-            429 -> "تجاوزت حد الاستخدام المجاني مؤقتاً. انتظر قليلاً وحاول مرة ثانية."
+    /** يحوّل رد Google إلى سبب مفهوم بالعربية، مع بقاء الرقم للتشخيص. */
+    internal fun friendlyError(code: Int, body: String = ""): String {
+        val lower = body.lowercase()
+        return when {
+            "leaked" in lower ->
+                "هذا المفتاح انحظر لأنه انكشف. احذفه من Google AI Studio وسوّي مفتاحاً جديداً، ولا ترسله لأي أحد ولا تصوّره."
+            "free_tier_verification_required" in lower || "verification" in lower && code == 403 ->
+                "مشروع المفتاح يحتاج تحققاً في Google AI Studio قبل الاستخدام. افتح AI Studio وأكمل التحقق، أو سوّي مفتاحاً بمشروع ثانٍ."
+            "free tier is not available" in lower || "free_tier" in lower ->
+                "الاستخدام المجاني غير مفعّل لمشروع هذا المفتاح. فعّل الفوترة أو التحقق في Google AI Studio، أو سوّي مفتاحاً بمشروع ثانٍ."
+            "api_key_invalid" in lower || "access_token_type_unsupported" in lower || code == 400 ->
+                "المفتاح غير مقبول. انسخه كاملاً كما هو، وإذا سوّيته هسه انتظر دقيقة ثم حاول مرة ثانية."
+            code == 401 ->
+                "المفتاح غير مقبول بعد. إذا سوّيته هسه انتظر دقيقة، وتأكد أنك نسخته كاملاً دون نقص."
+            code == 403 ->
+                "Google رفضت مشروع هذا المفتاح (403). راجع حالة المشروع في Google AI Studio: قد يحتاج تحققاً أو تفعيل فوترة، أو سوّي مفتاحاً بمشروع ثانٍ."
+            code == 404 -> "نموذج الشرح غير متاح حالياً. حاول مرة ثانية بعد قليل."
+            code == 429 -> "تجاوزت حد الاستخدام المؤقت. انتظر قليلاً وحاول مرة ثانية."
+            code >= 500 -> "خدمة الشرح مزدحمة حالياً. حاول مرة ثانية بعد قليل."
             else -> "خدمة الشرح ردّت بخطأ ($code). حاول مرة ثانية بعد قليل."
         }
+    }
 
     /** يستخرج candidates[0].content.parts[].text */
     internal fun extractText(responseJson: String): String? {

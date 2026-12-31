@@ -122,8 +122,8 @@ fun AssistantScreen(
             if (state.messages.isEmpty()) {
                 state.messages.add(
                     ChatMessage.Plain(
-                        "اكتب سؤالك أو رقم المادة واسم القانون. " +
-                            "سأعرض النص المتاح ومصدره، وأنبّهك إذا اختلفت النسخ."
+                        "اكتب سؤالك بأي صياغة، أو رقم المادة واسم القانون. " +
+                            "أفهم كل القوانين المضمّنة، وأعرض النص ومصدره وأشرحه لك."
                     )
                 )
             }
@@ -168,11 +168,60 @@ fun AssistantScreen(
                         if (verified != null) card.explanation = verified
                         else card.explanationError = AssistantEngine.EXPLANATION_REJECTED_MESSAGE
                     }
-                    is GeminiClient.Result.Failure -> card.explanationError = result.message
+                    is GeminiClient.Result.Failure ->
+                        card.explanation =
+                            "الشرح الذكي ما اشتغل هسه: " + result.message + "\n\n" +
+                                AssistantEngine.localExplanation(question, hits)
                 }
             } finally {
                 card.explaining = false
             }
+        }
+    }
+
+    /** أي سؤال بأي صياغة يروح للذكاء مع أقرب المواد، وجوابه يُفحص قبل عرضه. */
+    suspend fun geminiGeneralAnswer(
+        question: String,
+        hits: List<SearchHit>,
+        context: SearchHit?,
+    ): String {
+        val key = withContext(Dispatchers.IO) { keyStore.load() }
+        if (key == null) {
+            hasKey = false
+            return AssistantEngine.localExplanation(question, hits)
+        }
+        val usable =
+            hits.filter { !it.flat.article.needsReview && !it.law.isIncomplete }.take(6)
+        suspend fun ask(prompt: String): GeminiClient.Result =
+            GeminiClient.explain(key, AssistantEngine.strictSystemPrompt(), prompt)
+        var result = ask(AssistantEngine.generalPrompt(question, usable, context))
+        if (result is GeminiClient.Result.Success && usable.isNotEmpty()) {
+            val verified = AssistantEngine.verifyExplanation(result.text, usable)
+            if (verified == null) {
+                val allowed =
+                    usable.joinToString("، ") { "المادة ${it.flat.article.number} من ${it.law.title}" }
+                result =
+                    ask(
+                        AssistantEngine.generalPrompt(question, usable, context) +
+                            "\nتنبيه: جوابك السابق ذكر مادة غير مرفقة. أعد الجواب واذكر فقط: " +
+                            allowed +
+                            ". لا تذكر أي رقم مادة آخر."
+                    )
+            }
+        }
+        return when (result) {
+            is GeminiClient.Result.Success -> {
+                if (usable.isEmpty()) result.text
+                else
+                    AssistantEngine.verifyExplanation(result.text, usable)
+                        ?: AssistantEngine.localExplanation(question, usable)
+            }
+            is GeminiClient.Result.Failure ->
+                if (usable.isNotEmpty())
+                    "الشرح الذكي ما اشتغل هسه: " + result.message + "\n\n" +
+                        AssistantEngine.localExplanation(question, usable)
+                else
+                    AssistantEngine.NOT_FOUND_MESSAGE + "\n" + result.message
         }
     }
 
@@ -211,7 +260,22 @@ fun AssistantScreen(
                 when (answer) {
                     // طلب الأحكام يمر ببوابة الصدق حتى أثناء مناقشة مادة
                     AssistantEngine.Answer.SimilarCases ->
-                        state.messages.add(ChatMessage.Plain(AssistantEngine.similarCasesMessage()))
+                        state.messages.add(
+                            ChatMessage.Plain(
+                                if (hasKey)
+                                    geminiGeneralAnswer(
+                                        question +
+                                            " (اشرح المادة ذات العلاقة وخطوات البحث عن حكم مشابه في مصدر رسمي، ولا تخترع أي حكم أو قرار.)",
+                                        iq.qawanin.app.search.SearchEngine.search(
+                                            question,
+                                            loadedLaws,
+                                            limit = 8,
+                                        ),
+                                        context,
+                                    )
+                                else AssistantEngine.similarCasesMessage()
+                            )
+                        )
                     is AssistantEngine.Answer.Found -> {
                         var hits = answer.hits
                         // مادة السياق تتقدم فقط إن طابقت السؤال فعلاً وكانت ضمن النتائج
@@ -239,12 +303,40 @@ fun AssistantScreen(
                     is AssistantEngine.Answer.MultipleLaws ->
                         state.messages.add(
                             ChatMessage.Plain(
-                                "يتكرر هذا الرقم في أكثر من قانون. اذكر اسم القانون مع رقم المادة.\n" +
-                                    answer.titles.joinToString("، ")
+                                if (hasKey)
+                                    geminiGeneralAnswer(
+                                        question +
+                                            " (هذا الرقم متكرر في أكثر من قانون؛ اشرح المادة في كل قانون مرفق وبيّن الفرق باختصار.)",
+                                        iq.qawanin.app.search.SearchEngine.search(
+                                            question,
+                                            loadedLaws,
+                                            limit = 12,
+                                        ),
+                                        context,
+                                    )
+                                else
+                                    "يتكرر هذا الرقم في أكثر من قانون. اذكر اسم القانون مع رقم المادة.\n" +
+                                        answer.titles.joinToString("، ")
                             )
                         )
                     AssistantEngine.Answer.NotFound ->
-                        state.messages.add(ChatMessage.Plain(AssistantEngine.NOT_FOUND_MESSAGE))
+                        state.messages.add(
+                            ChatMessage.Plain(
+                                if (hasKey)
+                                    geminiGeneralAnswer(
+                                        question,
+                                        iq.qawanin.app.search.SearchEngine.search(
+                                            question,
+                                            loadedLaws,
+                                            limit = 8,
+                                        ),
+                                        context,
+                                    )
+                                else
+                                    AssistantEngine.NOT_FOUND_MESSAGE +
+                                        "\nفعّل مفتاح Gemini من أيقونة المفتاح حتى أجاوبك بأي صياغة تكتبها، أو اذكر رقم المادة واسم القانون."
+                            )
+                        )
                 }
             } finally {
                 searching = false
@@ -306,7 +398,9 @@ fun AssistantScreen(
                         else card.explanationError = AssistantEngine.EXPLANATION_REJECTED_MESSAGE
                     }
                     is GeminiClient.Result.Failure -> {
-                        card.explanationError = result.message
+                        card.explanation =
+                            "الشرح الذكي ما اشتغل هسه: " + result.message + "\n\n" +
+                                AssistantEngine.localExplanation("خطوات عملية", listOf(hit))
                         state.messages.add(
                             ChatMessage.Steps(
                                 "خطوات عملية بناءً على المادة ${hit.flat.article.number}",
@@ -328,7 +422,7 @@ fun AssistantScreen(
     ) {
         BlueHeader(
             title = "المساعد القانوني",
-            subtitle = "يجيب من نصوص القوانين المضمّنة فقط",
+            subtitle = "يفهم سؤالك بأي صياغة ويجاوب من كل القوانين",
             onBack = onBack,
             trailing = {
                 // أيقونة مفتاح واضحة (لا شمس/ثيمات) مع نقطة حالة:
